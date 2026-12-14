@@ -1,4 +1,5 @@
 #import "WXDiag.h"
+#import "WXGlassView.h"
 #import <objc/runtime.h>
 #import <mach-o/dyld.h>
 #import <dlfcn.h>
@@ -12,11 +13,56 @@
 #define WX_DIAG_ARCH @"unknown"
 #endif
 
-static NSString *const WXDiagVersion = @"0.1.1";
+static NSString *const WXDiagVersion = @"0.1.2";
+
+static const void *kWXDiagBarDumpCountKey = &kWXDiagBarDumpCountKey;
 
 static void WXDiagNoopFunction(void) {}
 
+static NSString *WXColorBrief(UIColor *c) {
+    if (!c) return @"nil";
+    CGFloat r = 0, g = 0, b = 0, a = 0;
+    if ([c getRed:&r green:&g blue:&b alpha:&a]) {
+        return [NSString stringWithFormat:@"rgba(%.2f,%.2f,%.2f,%.2f)", r, g, b, a];
+    }
+    return NSStringFromClass(c.class);
+}
+
+static void WXDumpViewTree(UIView *v, int depth, NSMutableString *out) {
+    if (!v || depth > 5) return;
+    NSString *ind = [@"" stringByPaddingToLength:(NSUInteger)depth * 2
+                                      withString:@" " startingAtIndex:0];
+    CALayer *l = v.layer;
+    NSString *cls = NSStringFromClass(v.class);
+    NSString *mark = @"";
+    if ([cls containsString:@"BarBackground"] || [cls containsString:@"Backdrop"] ||
+        [cls containsString:@"VisualEffect"] || [cls containsString:@"Glass"]) {
+        mark = @"  <<<";
+    }
+    [out appendFormat:@"%@%@%@ frame=%@ bounds=%@ hidden=%d alpha=%.2f bg=%@ z=%.1f mask=%d radius=%.1f sub=%lu\n",
+        ind, cls, mark,
+        NSStringFromCGRect(v.frame), NSStringFromCGRect(v.bounds),
+        v.hidden, v.alpha, WXColorBrief(v.backgroundColor),
+        l.zPosition, l.masksToBounds, l.cornerRadius,
+        (unsigned long)v.subviews.count];
+
+    Class backdropCls = NSClassFromString(@"CABackdropLayer");
+    if ((backdropCls && [l isKindOfClass:backdropCls]) || [cls containsString:@"Glass"]) {
+        [out appendFormat:@"%@  [layer=%@ filters=%lu window=%@]\n", ind,
+            NSStringFromClass(l.class), (unsigned long)l.filters.count,
+            v.window ? @"yes" : @"no"];
+    }
+
+    for (UIView *sub in v.subviews) {
+        WXDumpViewTree(sub, depth + 1, out);
+    }
+}
+
 @interface WXDiag ()
+- (void)writeBarReportForBar:(UIView *)bar kind:(NSString *)kind tag:(NSString *)tag;
+- (void)appendBarReport:(NSString *)report;
+- (void)collectBarsInView:(UIView *)v into:(NSMutableArray<UIView *> *)bars seen:(NSMutableSet<UIView *> *)seen;
+
 @property (nonatomic, strong) NSMutableArray<NSString *> *writablePaths;
 @property (nonatomic, strong) UIWindow *diagWindow;
 @property (nonatomic, strong) UILabel *statusLabel;
@@ -184,7 +230,7 @@ static void WXDiagNoopFunction(void) {}
             @try {
                 if (self.diagWindow || self.overlayDismissed) return;
 
-                const CGFloat w = 236.0;
+                const CGFloat w = 272.0;
                 const CGFloat h = 48.0;
                 CGFloat screenW = [UIScreen mainScreen].bounds.size.width;
 
@@ -207,7 +253,7 @@ static void WXDiagNoopFunction(void) {}
                 [vc.view addSubview:bar];
 
                 UILabel *status = [[UILabel alloc] initWithFrame:CGRectMake(12, 5, w - 16 - 56, 18)];
-                status.text = @"● WXLiquid 0.1.1 已注入";
+                status.text = @"● WXLiquid 0.1.2 已注入";
                 status.textColor = [UIColor colorWithRed:0.40 green:1.0 blue:0.62 alpha:1.0];
                 status.font = [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold];
                 [bar addSubview:status];
@@ -262,8 +308,9 @@ static void WXDiagNoopFunction(void) {}
 
 - (void)updateOverlay {
     if (!self.diagWindow) return;
-    self.countLabel.text = [NSString stringWithFormat:@"导航栏 %ld · 标签栏 %ld",
-                            (long)self.navHits, (long)self.tabHits];
+    NSUInteger glassCount = [WXGlassView installedHostCount];
+    self.countLabel.text = [NSString stringWithFormat:@"导航栏 %ld · 标签栏 %ld · 玻璃 %lu",
+                            (long)self.navHits, (long)self.tabHits, (unsigned long)glassCount];
 }
 
 - (void)closeOverlay {
@@ -277,11 +324,12 @@ static void WXDiagNoopFunction(void) {}
 
 - (void)onBarTap {
     [self dumpClasses];
-    self.statusLabel.text = @"● 已重新扫描，见诊断文件";
+    [self dumpVisibleBars];
+    self.statusLabel.text = @"● 正在导出栏层级…";
     __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
-        weakSelf.statusLabel.text = @"● WXLiquid 0.1.1 已注入";
+        weakSelf.statusLabel.text = @"● WXLiquid 0.1.2 已注入";
     });
 }
 
@@ -379,7 +427,6 @@ static void WXDiagNoopFunction(void) {}
             [self writeReport:text];
 
             [self log:@"dumpClasses done: total=%u matched=%lu", outCount, (unsigned long)hits.count];
-            // 主日志里只放前 25 个，避免刷屏；完整清单在 WXLiquid_classes.txt
             NSUInteger preview = MIN(25, hits.count);
             for (NSUInteger i = 0; i < preview; i++) {
                 [self log:@"  class[%lu] %@", (unsigned long)i, hits[i]];
@@ -398,6 +445,137 @@ static void WXDiagNoopFunction(void) {}
                 NSString *dir = [p stringByDeletingLastPathComponent];
                 NSString *cp = [dir stringByAppendingPathComponent:fname];
                 [report writeToFile:cp atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            } @catch (__unused NSException *e) {}
+        }
+    } @catch (__unused NSException *e) {}
+}
+
+#pragma mark - 导航栏 / 标签栏层级诊断
+
+- (void)dumpBarHierarchy:(UIView *)bar kind:(NSString *)kind {
+    if (!bar) return;
+
+    NSNumber *cnt = objc_getAssociatedObject(bar, kWXDiagBarDumpCountKey);
+    NSInteger n = cnt ? cnt.integerValue : 0;
+    if (n >= 2) return; // 每个栏实例最多 dump 两次（首次 + 延迟补抓背景重建）
+    objc_setAssociatedObject(bar, kWXDiagBarDumpCountKey, @(n + 1),
+                             OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+
+    __weak typeof(bar) weakBar = bar;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIView *b = weakBar;
+        if (!b) return;
+        [self writeBarReportForBar:b kind:kind tag:(n == 0 ? @"first" : @"delayed")];
+        if (n == 0) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                [self dumpBarHierarchy:b kind:kind];
+            });
+        }
+    });
+}
+
+- (void)dumpVisibleBars {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @try {
+            NSMutableArray<UIWindow *> *wins = [NSMutableArray array];
+            for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+                if ([scene isKindOfClass:[UIWindowScene class]]) {
+                    for (UIWindow *w in ((UIWindowScene *)scene).windows) {
+                        if (w) [wins addObject:w];
+                    }
+                }
+            }
+            for (UIWindow *w in [UIApplication sharedApplication].windows) {
+                if (w && ![wins containsObject:w]) [wins addObject:w];
+            }
+
+            NSMutableArray<UIView *> *bars = [NSMutableArray array];
+            NSMutableSet<UIView *> *seen = [NSMutableSet set];
+            for (UIWindow *win in wins) {
+                [self collectBarsInView:win into:bars seen:seen];
+            }
+
+            NSUInteger dumped = 0;
+            for (UIView *bar in bars) {
+                if (bar.window && !bar.hidden && bar.alpha > 0.01 && !CGRectIsEmpty(bar.bounds)) {
+                    NSString *kind = [bar isKindOfClass:[UITabBar class]] ? @"TabBar" : @"NavBar";
+                    [self writeBarReportForBar:bar kind:kind tag:@"VISIBLE"];
+                    dumped++;
+                }
+            }
+            [self log:@"dumpVisibleBars: found=%lu visibleDumped=%lu",
+                (unsigned long)bars.count, (unsigned long)dumped];
+            self.statusLabel.text = [NSString stringWithFormat:@"● 已导出 %lu 个可见栏层级",
+                                     (unsigned long)dumped];
+        } @catch (NSException *e) {
+            [self log:@"dumpVisibleBars error: %@", e.reason];
+        }
+    });
+}
+
+- (void)collectBarsInView:(UIView *)v into:(NSMutableArray<UIView *> *)bars seen:(NSMutableSet<UIView *> *)seen {
+    if (!v) return;
+    if ([v isKindOfClass:[UINavigationBar class]] || [v isKindOfClass:[UITabBar class]]) {
+        if (![seen containsObject:v]) {
+            [seen addObject:v];
+            [bars addObject:v];
+        }
+    }
+    for (UIView *sub in v.subviews) {
+        [self collectBarsInView:sub into:bars seen:seen];
+    }
+}
+
+- (void)writeBarReportForBar:(UIView *)bar kind:(NSString *)kind tag:(NSString *)tag {
+    @try {
+        NSMutableString *out = [NSMutableString string];
+        [out appendFormat:@"\n===== WXLiquid %@ hierarchy (%@) %@ =====\n",
+            kind, tag, [NSDate date]];
+        [out appendFormat:@"bar=%@ frame=%@ bounds=%@ hidden=%d alpha=%.2f window=%@\n",
+            NSStringFromClass(bar.class),
+            NSStringFromCGRect(bar.frame), NSStringFromCGRect(bar.bounds),
+            bar.hidden, bar.alpha, bar.window ? @"yes" : @"no"];
+
+        if ([bar isKindOfClass:[UINavigationBar class]]) {
+            UINavigationBar *nb = (UINavigationBar *)bar;
+            [out appendFormat:@"barTint=%@ bgImage=%@ shadowImage=%@ clips=%d\n",
+                WXColorBrief(nb.barTintColor),
+                nb.backgroundImage ? @"set" : @"nil",
+                nb.shadowImage ? @"set" : @"nil",
+                nb.clipsToBounds];
+        } else if ([bar isKindOfClass:[UITabBar class]]) {
+            UITabBar *tb = (UITabBar *)bar;
+            [out appendFormat:@"barTint=%@ bgImage=%@ shadowImage=%@ clips=%d\n",
+                WXColorBrief(tb.barTintColor),
+                tb.backgroundImage ? @"set" : @"nil",
+                tb.shadowImage ? @"set" : @"nil",
+                tb.clipsToBounds];
+        }
+
+        WXDumpViewTree(bar, 0, out);
+        [self appendBarReport:out];
+        [self log:@"bar dump %@ %@ done", kind, tag];
+    } @catch (NSException *e) {
+        [self log:@"writeBarReport error: %@", e.reason];
+    }
+}
+
+- (void)appendBarReport:(NSString *)report {
+    @try {
+        NSString *fname = @"WXLiquid_bars.txt";
+        for (NSString *p in [self candidatePaths]) {
+            @try {
+                NSString *dir = [p stringByDeletingLastPathComponent];
+                NSString *cp = [dir stringByAppendingPathComponent:fname];
+                NSFileHandle *h = [NSFileHandle fileHandleForWritingAtPath:cp];
+                if (h) {
+                    [h seekToEndOfFile];
+                    [h writeData:[report dataUsingEncoding:NSUTF8StringEncoding]];
+                    [h closeFile];
+                } else {
+                    [report writeToFile:cp atomically:YES encoding:NSUTF8StringEncoding error:nil];
+                }
             } @catch (__unused NSException *e) {}
         }
     } @catch (__unused NSException *e) {}

@@ -10,6 +10,7 @@
     @try {
         [[WXDiag shared] noteNavBarHit];
         [WXGlassView applyToHost:self cornerRadius:0.0];
+        [[WXDiag shared] dumpBarHierarchy:self kind:@"NavBar"];
     } @catch (NSException *exception) {
         [[WXTheme shared] log:@"NavigationBar layout error: %@", exception.reason];
     }

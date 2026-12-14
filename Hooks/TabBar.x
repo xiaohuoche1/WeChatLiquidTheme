@@ -10,6 +10,7 @@
     @try {
         [[WXDiag shared] noteTabBarHit];
         [WXGlassView applyToHost:self cornerRadius:0.0];
+        [[WXDiag shared] dumpBarHierarchy:self kind:@"TabBar"];
     } @catch (NSException *exception) {
         [[WXTheme shared] log:@"TabBar layout error: %@", exception.reason];
     }

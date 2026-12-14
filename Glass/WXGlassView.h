@@ -18,6 +18,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// 偏好变更后刷新所有已安装玻璃。
 + (void)refreshAll;
 
+/// 当前已成功安装玻璃的宿主 bar 数量（诊断用）。
++ (NSUInteger)installedHostCount;
+
 - (void)refreshParameters;
 
 @end

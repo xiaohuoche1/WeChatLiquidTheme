@@ -4,7 +4,8 @@
 #import <objc/runtime.h>
 
 static const void *kWXGlassAssocKey = &kWXGlassAssocKey;
-static const void *kWXHiddenBackgroundsKey = &kWXHiddenBackgroundsKey;
+static const void *kWXBarSavedStateKey = &kWXBarSavedStateKey;
+static const void *kWXBgOriginalHiddenKey = &kWXBgOriginalHiddenKey;
 
 static NSHashTable<WXGlassView *> *sWXAllGlasses = nil;
 static NSHashTable<UIView *> *sWXHosts = nil;
@@ -130,6 +131,8 @@ static NSHashTable<UIView *> *sWXHosts = nil;
     [super traitCollectionDidChange:previousTraitCollection];
     if (previousTraitCollection.userInterfaceStyle != self.traitCollection.userInterfaceStyle) {
         [self updateEdgeColor];
+        // 动态 tint 颜色在 trait 变化后需要刷新
+        [self setNeedsLayout];
     }
 }
 
@@ -206,6 +209,111 @@ static NSHashTable<UIView *> *sWXHosts = nil;
 
 #pragma mark - host installation
 
++ (UIView *)firstBarBackgroundView:(UIView *)host {
+    Class bgClass = objc_getClass("_UIBarBackground");
+    for (UIView *sub in host.subviews) {
+        if ((bgClass && [sub isKindOfClass:bgClass]) ||
+            [NSStringFromClass(sub.class) containsString:@"BarBackground"]) {
+            return sub;
+        }
+    }
+    return nil;
+}
+
+/// 幂等：每次 layoutSubviews 都调用。系统可能在首次布局之后才创建/重建 _UIBarBackground，
+/// 或在后续布局中把 hidden 重置，因此不能只在首次安装时处理一次。
++ (void)configureBarBackground:(UIView *)host {
+    if (!host) return;
+
+    // 1) 首次保存 bar 自身原始外观，便于关闭时恢复
+    if (!objc_getAssociatedObject(host, kWXBarSavedStateKey)) {
+        NSMutableDictionary *state = [NSMutableDictionary dictionary];
+        if ([host isKindOfClass:[UINavigationBar class]]) {
+            UINavigationBar *nb = (UINavigationBar *)host;
+            state[@"bgColor"] = nb.backgroundColor ?: NSNull.null;
+            state[@"barTint"] = nb.barTintColor ?: NSNull.null;
+            state[@"bgImage"] = nb.backgroundImage ?: NSNull.null;
+            state[@"shadowImage"] = nb.shadowImage ?: NSNull.null;
+        } else if ([host isKindOfClass:[UITabBar class]]) {
+            UITabBar *tb = (UITabBar *)host;
+            state[@"bgColor"] = tb.backgroundColor ?: NSNull.null;
+            state[@"barTint"] = tb.barTintColor ?: NSNull.null;
+            state[@"bgImage"] = tb.backgroundImage ?: NSNull.null;
+            state[@"shadowImage"] = tb.shadowImage ?: NSNull.null;
+        }
+        state[@"clips"] = @(host.clipsToBounds);
+        objc_setAssociatedObject(host, kWXBarSavedStateKey, state, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
+    // 2) 把 bar 自身背景透明化（玻璃的 backdrop 才能采样到 bar 下方的页面内容）
+    UIImage *emptyImage = [UIImage new];
+    if ([host isKindOfClass:[UINavigationBar class]]) {
+        UINavigationBar *nb = (UINavigationBar *)host;
+        nb.backgroundColor = UIColor.clearColor;
+        nb.barTintColor = UIColor.clearColor;
+        [nb setBackgroundImage:emptyImage forBarMetrics:UIBarMetricsDefault];
+        nb.shadowImage = emptyImage;
+    } else if ([host isKindOfClass:[UITabBar class]]) {
+        UITabBar *tb = (UITabBar *)host;
+        tb.backgroundColor = UIColor.clearColor;
+        tb.barTintColor = UIColor.clearColor;
+        tb.backgroundImage = emptyImage;
+        tb.shadowImage = emptyImage;
+    }
+
+    // 3) 隐藏系统背景 view（每次都重新隐藏，防系统重建/重置）
+    Class bgClass = objc_getClass("_UIBarBackground");
+    for (UIView *sub in host.subviews) {
+        BOOL isSysBg = (bgClass && [sub isKindOfClass:bgClass]);
+        BOOL isNameBg = [NSStringFromClass(sub.class) containsString:@"BarBackground"];
+        if (!isSysBg && !isNameBg) continue;
+
+        NSNumber *origHidden = objc_getAssociatedObject(sub, kWXBgOriginalHiddenKey);
+        if (!origHidden) {
+            objc_setAssociatedObject(sub, kWXBgOriginalHiddenKey,
+                                     @(sub.hidden), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        sub.hidden = YES;
+        sub.alpha = 0.0;
+    }
+}
+
++ (void)restoreBarBackground:(UIView *)host {
+    if (!host) return;
+
+    NSDictionary *state = objc_getAssociatedObject(host, kWXBarSavedStateKey);
+    if (state) {
+        id (^val)(NSString *) = ^id(NSString *key) {
+            id v = state[key];
+            return [v isKindOfClass:[NSNull class]] ? nil : v;
+        };
+        if ([host isKindOfClass:[UINavigationBar class]]) {
+            UINavigationBar *nb = (UINavigationBar *)host;
+            nb.backgroundColor = val(@"bgColor");
+            nb.barTintColor = val(@"barTint");
+            nb.backgroundImage = val(@"bgImage");
+            nb.shadowImage = val(@"shadowImage");
+        } else if ([host isKindOfClass:[UITabBar class]]) {
+            UITabBar *tb = (UITabBar *)host;
+            tb.backgroundColor = val(@"bgColor");
+            tb.barTintColor = val(@"barTint");
+            tb.backgroundImage = val(@"bgImage");
+            tb.shadowImage = val(@"shadowImage");
+        }
+        host.clipsToBounds = [state[@"clips"] boolValue];
+        objc_setAssociatedObject(host, kWXBarSavedStateKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+
+    for (UIView *sub in host.subviews) {
+        NSNumber *origHidden = objc_getAssociatedObject(sub, kWXBgOriginalHiddenKey);
+        if (origHidden) {
+            sub.hidden = origHidden.boolValue;
+            sub.alpha = 1.0;
+            objc_setAssociatedObject(sub, kWXBgOriginalHiddenKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+    }
+}
+
 + (void)applyToHost:(UIView *)host cornerRadius:(CGFloat)radius {
     if (!host || CGRectIsEmpty(host.bounds)) return;
 
@@ -217,46 +325,41 @@ static NSHashTable<UIView *> *sWXHosts = nil;
             glass = [[WXGlassView alloc] initWithFrame:host.bounds];
             glass.wxCornerRadius = radius;
             glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-            [host insertSubview:glass atIndex:0];
+
+            // 插到系统背景之下（背景会被隐藏），保证玻璃位于 bar 内容（标题/按钮/图标）之下
+            UIView *bg = [self firstBarBackgroundView:host];
+            if (bg) {
+                [host insertSubview:glass belowSubview:bg];
+            } else {
+                [host insertSubview:glass atIndex:0];
+            }
+
             objc_setAssociatedObject(host, kWXGlassAssocKey, glass, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
             [sWXAllGlasses addObject:glass];
             [sWXHosts addObject:host];
-            [self hideSystemBackgroundOfHost:host];
         }
+
+        // 每次布局都幂等处理背景（修复背景延迟创建/被系统重置导致玻璃被盖住）
+        [self configureBarBackground:host];
+
         glass.frame = host.bounds;
         glass.wxCornerRadius = radius;
         glass.hidden = NO;
+        glass.alpha = 1.0;
         [glass refreshParameters];
     } else {
         if (glass) glass.hidden = YES;
-        NSArray<UIView *> *hidden = objc_getAssociatedObject(host, kWXHiddenBackgroundsKey);
-        for (UIView *background in hidden) {
-            background.hidden = NO;
-        }
+        [self restoreBarBackground:host];
     }
 }
 
-+ (void)hideSystemBackgroundOfHost:(UIView *)host {
-    NSMutableArray<UIView *> *hidden = objc_getAssociatedObject(host, kWXHiddenBackgroundsKey);
-    if (!hidden) {
-        hidden = [NSMutableArray array];
-        objc_setAssociatedObject(host, kWXHiddenBackgroundsKey, hidden, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    }
-    for (UIView *subview in host.subviews) {
-        NSString *className = NSStringFromClass(subview.class);
-        if ([className containsString:@"BarBackground"] && !subview.hidden) {
-            subview.hidden = YES;
-            [hidden addObject:subview];
-        }
-    }
++ (NSUInteger)installedHostCount {
+    return sWXHosts.allObjects.count;
 }
 
 + (void)refreshAll {
     for (UIView *host in sWXHosts.allObjects) {
         CGFloat radius = 0.0;
-        if ([host isKindOfClass:[UITabBar class]]) {
-            radius = 0.0;
-        }
         [self applyToHost:host cornerRadius:radius];
     }
     for (WXGlassView *glass in sWXAllGlasses.allObjects) {

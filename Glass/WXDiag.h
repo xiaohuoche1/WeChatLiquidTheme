@@ -24,6 +24,12 @@ NS_ASSUME_NONNULL_BEGIN
 /// 扫描当前已加载的微信 UI 相关类，写入 WXLiquid_classes.txt。
 - (void)dumpClasses;
 
+/// hook 命中时调用：把某个导航栏/标签栏的完整子视图层级写入 WXLiquid_bars.txt（每个栏最多 2 次）。
+- (void)dumpBarHierarchy:(UIView *)bar kind:(NSString *)kind;
+
+/// 点击诊断条时调用：导出当前屏幕上所有可见导航栏/标签栏的层级。
+- (void)dumpVisibleBars;
+
 /// 追加一行诊断日志到所有可写路径，同时输出 NSLog。
 - (void)log:(NSString *)format, ... NS_FORMAT_FUNCTION(1, 2);
 

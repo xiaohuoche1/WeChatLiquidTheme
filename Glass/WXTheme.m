@@ -55,8 +55,8 @@ static void WXDarwinReload(CFNotificationCenterRef center, void *observer,
 - (instancetype)init {
     self = [super init];
     if (self) {
-        _tintAlphaLight = 0.16;
-        _tintAlphaDark = 0.24;
+        _tintAlphaLight = 0.20;
+        _tintAlphaDark = 0.30;
         [self reload];
 
         [[NSNotificationCenter defaultCenter] addObserver:self
