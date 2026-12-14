@@ -232,7 +232,7 @@ static NSHashTable<UIView *> *sWXHosts = nil;
             UINavigationBar *nb = (UINavigationBar *)host;
             state[@"bgColor"] = nb.backgroundColor ?: NSNull.null;
             state[@"barTint"] = nb.barTintColor ?: NSNull.null;
-            state[@"bgImage"] = nb.backgroundImage ?: NSNull.null;
+            state[@"bgImage"] = [nb backgroundImageForBarMetrics:UIBarMetricsDefault] ?: NSNull.null;
             state[@"shadowImage"] = nb.shadowImage ?: NSNull.null;
         } else if ([host isKindOfClass:[UITabBar class]]) {
             UITabBar *tb = (UITabBar *)host;
@@ -291,7 +291,7 @@ static NSHashTable<UIView *> *sWXHosts = nil;
             UINavigationBar *nb = (UINavigationBar *)host;
             nb.backgroundColor = val(@"bgColor");
             nb.barTintColor = val(@"barTint");
-            nb.backgroundImage = val(@"bgImage");
+            [nb setBackgroundImage:(UIImage *)val(@"bgImage") forBarMetrics:UIBarMetricsDefault];
             nb.shadowImage = val(@"shadowImage");
         } else if ([host isKindOfClass:[UITabBar class]]) {
             UITabBar *tb = (UITabBar *)host;

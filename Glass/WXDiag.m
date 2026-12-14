@@ -541,7 +541,7 @@ static void WXDumpViewTree(UIView *v, int depth, NSMutableString *out) {
             UINavigationBar *nb = (UINavigationBar *)bar;
             [out appendFormat:@"barTint=%@ bgImage=%@ shadowImage=%@ clips=%d\n",
                 WXColorBrief(nb.barTintColor),
-                nb.backgroundImage ? @"set" : @"nil",
+                [nb backgroundImageForBarMetrics:UIBarMetricsDefault] ? @"set" : @"nil",
                 nb.shadowImage ? @"set" : @"nil",
                 nb.clipsToBounds];
         } else if ([bar isKindOfClass:[UITabBar class]]) {
