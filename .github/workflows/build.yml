@@ -90,8 +90,8 @@ jobs:
             SCHEME_FLAG="THEOS_PACKAGE_SCHEME=roothide"
           fi
           make clean
+          # 架构由各 Makefile 控制：主 tweak 仅 arm64（注入侧稳定），Prefs bundle 为 arm64+arm64e
           make package \
-            ARCHS="arm64 arm64e" \
             TARGET="$DEVICE_TARGET" \
             FINALPACKAGE=1 \
             $SCHEME_FLAG

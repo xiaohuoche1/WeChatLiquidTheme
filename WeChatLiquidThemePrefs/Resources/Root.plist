@@ -92,7 +92,7 @@
 			<key>label</key>
 			<string>关于</string>
 			<key>footerText</key>
-			<string>作者：季伯腾　适配 iOS 15.0–17.3.1（rootless / roothide）。微信私有界面（聊天气泡、输入栏、朋友圈等）将按微信版本持续适配。</string>
+			<string>作者：季伯腾　适配 iOS 15.0–17.3.1（rootless / roothide）。v0.1.1 诊断版：若微信顶部出现绿色「已注入」诊断条，说明插件加载成功；点击诊断条可导出微信界面类清单。微信私有界面（聊天气泡、输入栏、朋友圈等）将按微信版本持续适配。</string>
 		</dict>
 	</array>
 </dict>
